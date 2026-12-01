@@ -33,8 +33,9 @@ import {
 } from '../lib/zastita.mjs';
 import {
   TOOL, TOOL_NAME, TOOL_CIJENA, TOOL_RIZICI, parsirajIValidirajDio, TOOL_PROCJENA, TOOL_PROCJENA_BEZ_REFERENCE, TOOL_PROCJENA_NAME, parsirajIValidiraj, parsirajIValidirajProcjenu,
-  izracunaj, validirajPodatke, mozeAnaliza, vremenskeCinjenice, tekstCinjenicaSazetka,
+  izracunaj, validirajPodatke, mozeAnaliza, vremenskeCinjenice, tekstCinjenicaSazetka, procjenaBezVrijednosti,
 } from '../lib/izvjestaj.mjs';
+import { odrediVrstu, jeBezProcjene, porukaBezProcjene, NEDOSTAJE_VRSTA, NEPOZNATO, NAZIV_VRSTE_NOM } from '../lib/korekcije.mjs';
 import { ukloniCijene } from '../lib/redakcija.mjs';
 
 // Oglas navodi da je PDV uključen / da kupac ne plaća porez na promet (novogradnja): kartica poreza ne smije prikazati 3 %.
@@ -173,7 +174,8 @@ async function incrementStats(source, plan) {
 //   e: hash emaila, h: hash teksta i podataka, p: procjena (tek kad je poziv 1 uspio),
 //   i: izvor kvote (pro|standard|paket|free), m: mjesec Standard brojača, kk: ključ kredita (hash), r: je li jedinica
 //   trenutno rezervirana (ključ brojača se ne sprema jer sadrži email: izvodi se iz emaila zahtjeva),
-//   z: analiza je isporučena (cijena uspjela; više se ne vraća), a: broj poziva po koraku.
+//   z: analiza je isporučena (cijena uspjela; više se ne vraća), a: broj poziva po koraku,
+//   b: analiza bez naplate (vrstu bez procjene prepoznao je tek poziv 1; jedinica je vraćena i ne rezervira se ponovno).
 // Svaki korak za isti ID: poziv + jedan ponovni pokušaj (klijent ponavlja jednom na 5xx ili prekid veze).
 const MAX_POKUSAJA_KORAKA = 2;
 const PROCJENA_ID_FORMAT = /^[0-9a-f]{32}$/;
@@ -400,6 +402,8 @@ export default async (req, context) => {
     return json(400, { error: 'Neispravna email adresa.' });
   }
 
+  // Vrsta po prednosti forma > kod (model se pita tek u pozivu 1, vidi korekcije.mjs). Za kuću, zemljište i poslovni prostor vrijednost se ne procjenjuje.
+  const vrstaUlaz = odrediVrstu({ podaci, oglas: oglasTekst });
   const imaPodataka = Object.keys(podaci).length > 0;
   const tekstHash = crypto.createHash('sha256').update(imaPodataka ? `${oglasTekst}\n${JSON.stringify(podaci)}` : oglasTekst).digest('hex');
   const procjene = jakiStore('propiq-procjene');
@@ -411,6 +415,14 @@ export default async (req, context) => {
   let zapis = null; // zapis analize za korake rizici i cijena
 
   if (korak === 'procjena') {
+    // Vrstu je iz oglasa prepoznao kod, a korisnik je nije odabrao u formi: prije trošenja kvote traži se potvrda
+    // (analiza bez procjene vrijednosti i dalje troši jednu jedinicu). Kvota se ne dira i model se ne zove.
+    if (vrstaUlaz.izvor === 'kod' && jeBezProcjene(vrstaUlaz) && data.potvrda_vrste !== true) {
+      return json(409, {
+        error: 'Potvrdi vrstu nekretnine prije analize.',
+        potvrda_vrste: { vrijednost: vrstaUlaz.vrijednost, naziv: NAZIV_VRSTE_NOM[vrstaUlaz.vrijednost] },
+      });
+    }
     const odbijenStart = await ogranici('start');
     if (odbijenStart) return odbijenStart;
 
@@ -489,7 +501,8 @@ export default async (req, context) => {
     }
     zapis = { ...zapis, ...pokusaj.rezultat };
     // Cijena se ponavlja nakon što je prethodni pokušaj pao i jedinica je vraćena: ponovno je rezerviraj.
-    if (korak === 'cijena' && !zapis.r && !zapis.z) {
+    // Analiza bez naplate (b: vrstu je prepoznao tek model) jedinicu nikad ne rezervira ponovno.
+    if (korak === 'cijena' && !zapis.r && !zapis.z && !zapis.b) {
       const ponovno = await rezervirajIzIzvora({ izvor: zapis.i, qk: kljucBrojaca(zapis.i, email, zapis.m), kk: zapis.kk });
       if (!ponovno) {
         return json(403, { error: `Iskorištene su sve analize u tvom planu. Odaberi plan za daljnje analize: ${PLANOVI_URL}` });
@@ -527,7 +540,7 @@ export default async (req, context) => {
   const opisPodataka = (p) => [
     ['cijena_eur', 'Tražena cijena', (v) => `${v} €`], ['povrsina_m2', 'Stambena površina', (v) => `${v} m²`],
     ['grad', 'Grad'], ['kvart', 'Kvart'], ['kat', 'Kat'], ['lift', 'Lift'], ['parking', 'Parking'],
-    ['godina_gradnje', 'Godina gradnje'],
+    ['godina_gradnje', 'Godina gradnje'], ['vrsta_nekretnine', 'Vrsta nekretnine', (v) => NAZIV_VRSTE_NOM[v] ?? v],
   ].filter(([k]) => k in p).map(([k, naziv, f]) => `- ${naziv}: ${f ? f(p[k]) : p[k]}`).join('\n');
 
   // Poziv 1 (slijepa procjena) NIKAD ne dobiva cijenu: ni polje forme, ni iznose u tekstu oglasa.
@@ -560,12 +573,18 @@ export default async (req, context) => {
     (oglasTekst
       ? `\n\nTekst oglasa nekretnine:\n"""\n${oglasTekst}\n"""`
       : '\n\nKorisnik nije zalijepio tekst oglasa; koristi samo gore upisane podatke.') +
-    `\n\n${procjenaTekst(procjena)}` +
-    `\n\n${tekstCinjenicaSazetka(podaci.cijena_eur ?? null, procjena.fer_vrijednost, 'cijena_eur' in podaci)}`;
+    (jeBezProcjene(procjena.vrsta)
+      ? `\n\nVrsta nekretnine (utvrdio sustav): ${NAZIV_VRSTE_NOM[procjena.vrsta.vrijednost]}. PropIQ za ovu vrstu NE procjenjuje vrijednost: nema fer raspona, usporedbe cijene s rasponom, ciljane ponude ni preporuke (preporuka i ocjena su null). ` +
+        `U sažetku ne navodi fer vrijednost ni je li cijena visoka ili niska, nego jednom rečenicom opiši što oglas nudi. Aduti smiju biti samo činjenice iz oglasa, ne odnos cijene prema rasponu; ako ih nema, vrati prazan popis.`
+      : `\n\n${procjenaTekst(procjena)}` +
+        `\n\n${tekstCinjenicaSazetka(podaci.cijena_eur ?? null, procjena.fer_vrijednost, 'cijena_eur' in podaci)}`);
 
   // Rizici se traže odmah, istodobno s procjenom: poruka NEMA fiksnu procjenu ni brojke sažetka.
-  const porukaRizici = () =>
+  const porukaRizici = (vrsta) =>
     `Podnositelj: ${ime || 'nepoznato'}` +
+    (jeBezProcjene(vrsta)
+      ? `\n\nVrsta nekretnine (utvrdio sustav): ${NAZIV_VRSTE_NOM[vrsta.vrijednost]}. Rizike i pitanja prilagodi toj vrsti (npr. pravni status, uporabna dozvola, namjena, priključci, pristup), ali samo kao pitanja i nepoznanice: ne izmišljaj činjenice kojih oglas ne navodi.`
+      : '') +
     (agencija ? ` (agencija: ${agencija})` : '') +
     `\n\nVremenske činjenice:\n${vremena(oglasTekst)}` +
     (imaPodataka ? `\n\nPodaci koje je korisnik upisao (potvrđeni, imaju prednost pred oglasom):\n${opisPodataka(podaci)}` : '') +
@@ -621,8 +640,8 @@ export default async (req, context) => {
   const pozivCijene = (procjena) => pozoviClaude({
     system: systemDio(SYSTEM_DIO_CIJENA, bezKvarta, kvartZaUputu), tool: TOOL_CIJENA, poruka: porukaAnaliza(procjena), maxTokens: 900, temperature: 0.3,
   });
-  const pozivRizika = () => pozoviClaude({
-    system: systemDio(SYSTEM_DIO_RIZICI, bezKvarta, kvartZaUputu), tool: TOOL_RIZICI, poruka: porukaRizici(), maxTokens: 1500, temperature: 0.3,
+  const pozivRizika = (vrsta) => pozoviClaude({
+    system: systemDio(SYSTEM_DIO_RIZICI, bezKvarta, kvartZaUputu), tool: TOOL_RIZICI, poruka: porukaRizici(vrsta), maxTokens: 1500, temperature: 0.3,
   });
 
   const trajanja = {}; // izlazni tokeni poziva (za log)
@@ -671,7 +690,8 @@ export default async (req, context) => {
     try {
       // Pouzdanost određuje kod prema referenci (kvart → visoka, k.o. → srednja, grad/ništa → niska); model je ne daje.
       // Najam nema referentnog izvora pa mu kod uvijek postavlja pouzdanost (najviše srednja).
-      const procjena = await izvrsi('procjena', pozivProcjene, (t) => {
+      // Vrsta nije stan (forma ili jednoznačan oglas): model se ne zove, procjena je bez raspona i najma.
+      const procjena = jeBezProcjene(vrstaUlaz) ? { procjena: procjenaBezVrijednosti(vrstaUlaz) } : await izvrsi('procjena', pozivProcjene, (t) => {
         const v = parsirajIValidirajProcjenu(t, {
           medijan_eur_m2: medijan, povrsina_m2: podaci.povrsina_m2 ?? null,
           najvisaPouzdanost: granicaPouzdanosti(referenca), naziv: nazivPolazista(referenca),
@@ -684,18 +704,39 @@ export default async (req, context) => {
         });
         logObrade('procjena', v);
         if (v.ok && v.cinjenice) console.log('Činjenice za korekcije (izvor: forma/kod/model):', JSON.stringify(v.cinjenice));
+        if (v.ok) console.log('Vrsta nekretnine:', JSON.stringify(v.procjena.vrsta));
         if (v.ok && v.odbaceno) console.log('Odbačene činjenice (bez citata u oglasu ili citat ne odgovara vrijednosti):', JSON.stringify(v.odbaceno));
-        return v.ok ? { ...v, procjena: ogranicitiNajam(ogranicitiPouzdanost(v.procjena, referenca)) } : v;
+        // Procjena bez vrijednosti (model je vrstu utvrdio tek u pozivu 1) nema što ograničavati.
+        return v.ok && !jeBezProcjene(v.procjena.vrsta) ? { ...v, procjena: ogranicitiNajam(ogranicitiPouzdanost(v.procjena, referenca)) } : v;
       }, MIN_ZA_PONOVNU_PROCJENU_MS);
       logTrajanje('procjena');
       if (!procjena) {
         return json(502, { error: 'Procjena nije uspjela. Pokušaj ponovo — ova analiza se ne broji u limit.' });
       }
+      // Vrstu bez procjene utvrdio je tek poziv 1 (forma i kod je nisu znali), pa korisnik nije mogao biti upozoren
+      // prije slanja: analiza se ne naplaćuje (rezervirana jedinica se vraća, a zapis pamti b: true).
+      const bezNaplate = !jeBezProcjene(vrstaUlaz) && jeBezProcjene(procjena.procjena.vrsta);
+      if (bezNaplate) procjena.procjena = procjenaBezVrijednosti(procjena.procjena.vrsta, { naplaceno: false });
+      if (jeBezProcjene(procjena.procjena.vrsta)) {
+        console.log(`Vrsta nije stan: vrijednost se ne procjenjuje, ${bezNaplate ? 'analiza se NE broji u kvotu' : 'analiza se broji u kvotu'}.`, JSON.stringify(procjena.procjena.vrsta));
+      }
+      let zaVratiti = null;
       try {
-        await azurirajCas(procjene, analizaKey, (v) => ({ nova: JSON.stringify({ ...JSON.parse(v || '{}'), p: procjena.procjena }), rezultat: true }));
+        const spremljeno = await azurirajCas(procjene, analizaKey, (v) => {
+          const z = JSON.parse(v || '{}');
+          const vrati = bezNaplate && z.r;
+          return {
+            nova: JSON.stringify({ ...z, p: procjena.procjena, ...(bezNaplate ? { b: true, r: false } : {}) }),
+            rezultat: vrati ? { izvor: z.i, qk: kljucBrojaca(z.i, email, z.m), kk: z.kk } : null,
+          };
+        });
+        zaVratiti = spremljeno.ok ? spremljeno.rezultat : null;
       } catch (err) {
         console.error('Procjena nije spremljena:', err);
         return json(500, { error: 'Došlo je do greške pri spremanju procjene. Pokušaj ponovo — ova analiza se ne broji u limit.' });
+      }
+      if (zaVratiti) {
+        try { await vratiJedinicu(zaVratiti); } catch (err) { console.error('Vraćanje jedinice (analiza bez naplate) nije uspjelo:', err); }
       }
       isporuceno = true;
       return json(200, { procjena_id: analizaId, procjena: procjena.procjena });
@@ -714,12 +755,16 @@ export default async (req, context) => {
   // a klijent ga šalje istodobno s korakom "cijena". Ne troši kvotu: jedinica je rezervirana u koraku procjena. ──
   if (korak === 'rizici') {
     try {
-      const v = await izvrsi('rizici', pozivRizika, (tekst) => { const r = parsirajIValidirajDio('rizici', tekst, podaci, null, { oglas: oglasTekst, popravi: true }); logObrade('rizici', r); return r; }, MIN_ZA_ANALIZU_MS);
+      const vrsta = zapis.p.vrsta || { vrijednost: NEPOZNATO, izvor: null };
+      const v = await izvrsi('rizici', () => pozivRizika(vrsta), (tekst) => { const r = parsirajIValidirajDio('rizici', tekst, podaci, null, { oglas: oglasTekst, popravi: true }); logObrade('rizici', r); return r; }, MIN_ZA_ANALIZU_MS);
       logTrajanje('rizici');
       if (!v) {
         return json(502, { error: 'Dio izvještaja s rizicima nije uspio. Pokušaj ponovo — ova analiza se ne broji u limit.' });
       }
-      return json(200, { rizici: v.rizici, mjerenje: { ms: Date.now() - pocetak, izlazni_tokeni: trajanja.riziciTokeni ?? null } });
+      // Vrsta nije jednoznačna: procjena pretpostavlja stan, a korisnik to mora vidjeti među podacima koje treba provjeriti.
+      const rizici = vrsta.vrijednost === NEPOZNATO && !v.rizici.nedostajuci_podaci.includes(NEDOSTAJE_VRSTA)
+        ? { ...v.rizici, nedostajuci_podaci: [NEDOSTAJE_VRSTA, ...v.rizici.nedostajuci_podaci] } : v.rizici;
+      return json(200, { rizici, mjerenje: { ms: Date.now() - pocetak, izlazni_tokeni: trajanja.riziciTokeni ?? null } });
     } catch (err) {
       return greskaKoraka('rizici', err);
     } finally {
@@ -735,7 +780,16 @@ export default async (req, context) => {
     if (!v) {
       return json(502, { error: 'Analiza nije uspjela složiti izvještaj. Pokušaj ponovo — ova analiza se ne broji u limit.' });
     }
-    const rezultat = { analiza: v.analiza, izracuni: izracunaj(v.analiza), uneseno: podaci, referenca: referencaZaKlijenta(referenca), bez_poreza_na_promet: RE_BEZ_POREZA.test(oglasTekst) };
+    const vrsta = zapis.p.vrsta || { vrijednost: NEPOZNATO, izvor: null };
+    const bezProcjene = jeBezProcjene(vrsta);
+    const rezultat = {
+      analiza: v.analiza, izracuni: izracunaj(v.analiza), uneseno: podaci,
+      // Referenca (medijan stanova) se za ostale vrste ne prikazuje: ne vrijedi za njih.
+      referenca: bezProcjene ? null : referencaZaKlijenta(referenca),
+      bez_poreza_na_promet: RE_BEZ_POREZA.test(oglasTekst),
+      // Klijent treba vrstu samo kad vrijednosti nema (poruka); za stan i nepoznato izvještaj je isti kao prije.
+      ...(bezProcjene ? { vrsta: { vrijednost: vrsta.vrijednost, izvor: vrsta.izvor, poruka: porukaBezProcjene(vrsta.vrijednost, { naplaceno: !zapis.b }) } } : {}),
+    };
     // Jedinica je rezervirana još u koraku procjena; ovdje se analiza samo označava isporučenom (i broji u statistiku).
     // Greška pri bilježenju (npr. Blobs) ne smije poništiti analizu koju je korisnik već dobio.
     try {

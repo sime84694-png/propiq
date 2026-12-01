@@ -689,6 +689,17 @@
       </div>
     </div>
 
+    <!-- Potvrda vrste: oglas opisuje nekretninu bez procjene vrijednosti, a vrsta nije odabrana u formi (kvota se još ne troši) -->
+    <div class="error-box upgrade" id="potvrda-vrste" style="display:none;" role="dialog" aria-labelledby="potvrda-vrste-naslov">
+      <div class="error-eyebrow">Vrsta nekretnine</div>
+      <h2 class="error-title" id="potvrda-vrste-naslov">Provjeri vrstu nekretnine</h2>
+      <p id="potvrda-vrste-tekst"></p>
+      <div class="error-actions">
+        <button type="button" class="btn-primary" id="potvrda-vrste-nastavi">Nastavi bez procjene</button>
+        <button type="button" class="btn-ghost" id="potvrda-vrste-stan">Ipak je stan/apartman</button>
+      </div>
+    </div>
+
     <!-- UPSELL PLACEHOLDER (Pro plan) — za sad prazno, popuniti kasnije -->
     <section id="upsell-pro"></section>
 
@@ -733,6 +744,32 @@
       errorTitleEl.textContent = isQuota ? 'Dostupne analize su iskorištene' : 'Nešto nije u redu';
       errorUpgradeBtn.style.display = isQuota ? 'inline-block' : 'none';
       reveal(errorEl);
+    }
+
+    // Potvrda vrste prije trošenja analize. Vraća 'nastavi' ili 'stan'. Naziv dolazi s poslužitelja i ubacuje se kao tekst.
+    function potvrdiVrstu({ naziv }) {
+      const okvir = document.getElementById('potvrda-vrste');
+      const tekst = document.getElementById('potvrda-vrste-tekst');
+      const jaki = document.createElement('strong');
+      jaki.textContent = String(naziv || 'nekretnina koja nije stan');
+      tekst.replaceChildren(
+        document.createTextNode('Prema tekstu oglasa ovo je '), jaki,
+        document.createTextNode('. PropIQ trenutno procjenjuje vrijednost samo stanova i apartmana, pa ovaj izvještaj neće sadržavati fer raspon, procjenu najma, ciljanu ponudu ni preporuku, nego samo rizike i pitanja za prodavatelja. Analiza se broji kao jedna analiza iz tvog plana.'),
+      );
+      hide(loadingEl);
+      reveal(okvir);
+      const nastavi = document.getElementById('potvrda-vrste-nastavi');
+      const stan = document.getElementById('potvrda-vrste-stan');
+      nastavi.focus({ preventScroll: true });
+      return new Promise((resolve) => {
+        const odaberi = (izbor) => () => {
+          nastavi.disabled = true; stan.disabled = true;
+          hide(okvir);
+          resolve(izbor);
+        };
+        nastavi.addEventListener('click', odaberi('nastavi'), { once: true });
+        stan.addEventListener('click', odaberi('stan'), { once: true });
+      });
     }
 
     // Podaci i gotova analiza ostaju u sessionStorageu (F5 prikazuje isti rezultat)
@@ -781,6 +818,7 @@
     const NF1 = new Intl.NumberFormat('hr-HR', { maximumFractionDigits: 1 });
     // Oglas kaže da je PDV uključen / bez poreza na promet (postavlja poslužitelj iz teksta oglasa).
     let bezPorezaNaPromet = false;
+    let vrstaBezProcjene = null; // { vrijednost, poruka } kad vrsta nije stan: vrijednost, najam i preporuka se ne daju
     // Dio izvještaja s rizicima nije stigao (ni nakon ponavljanja): kartica rizika to kaže i nudi ponovni pokušaj.
     let rizikaNedostaju = false;
     let ponoviRizike = null;
@@ -908,7 +946,7 @@
         });
         z.appendChild(popis);
       }
-      if (nemaCijene) {
+      if (nemaCijene && !vrstaBezProcjene) {
         const unos = el('div', 'cijena-unos');
         const oznaka = el('label', null, 'Upiši traženu cijenu (€)');
         oznaka.htmlFor = 'rucna-cijena';
@@ -939,7 +977,12 @@
       // b) preporuka
       const p = kartica('preporuka');
       const red = el('div', 'preporuka-red');
-      if (a.preporuka === null || a.ocjena === null) {
+      if (vrstaBezProcjene) {
+        // Kuća, zemljište, poslovni prostor: nema fer raspona pa nema ni ocjene ni preporuke.
+        red.appendChild(el('span', 'znacka nedovoljno', 'Bez procjene vrijednosti'));
+        p.appendChild(red);
+        p.appendChild(el('p', 'nedovoljno-tekst', vrstaBezProcjene.poruka));
+      } else if (a.preporuka === null || a.ocjena === null) {
         // Bez tražene cijene nema investicijske ocjene ni preporuke.
         red.appendChild(el('span', 'znacka nedovoljno', 'Nedovoljno podataka'));
         p.appendChild(red);
@@ -958,70 +1001,76 @@
 
       // c) fer vrijednost
       const f = kartica('fer', 'Fer vrijednost');
-      const fv = a.fer_vrijednost;
-      const raspon = jeBroj(fv.min_eur) && jeBroj(fv.max_eur) ? `${eur(fv.min_eur)} – ${eur(fv.max_eur)}` : null;
-      f.appendChild(vrijednost(raspon, 'raspon', 'procjena')).style.display = 'block';
-      const poM2 = jeBroj(iz.fer_po_m2.min) && jeBroj(iz.fer_po_m2.max)
-        ? `${eur(iz.fer_po_m2.min)} – ${eur(iz.fer_po_m2.max)} po m²` : null;
-      if (poM2) f.appendChild(el('div', 'raspon-po-m2', poM2));
-      else if (raspon) f.appendChild(vrijednost(null, 'raspon-po-m2', 'racun', razlozi.fer_po_m2));
-      if (iz.traka) {
-        const t = iz.traka;
-        const traka = el('div', 'traka');
-        const ferDio = el('div', 'traka-fer');
-        ferDio.style.left = t.fer_od_posto + '%';
-        ferDio.style.width = Math.max(t.fer_do_posto - t.fer_od_posto, 1) + '%';
-        traka.appendChild(ferDio);
-        const marker = el('div', 'traka-cijena');
-        marker.style.left = t.cijena_posto + '%';
-        traka.appendChild(marker);
-        const oznaka = el('div', 'traka-oznaka', `Tražena: ${eur(cijena)}`);
-        oznaka.style.left = Math.min(85, Math.max(15, t.cijena_posto)) + '%';
-        traka.appendChild(oznaka);
-        const krajevi = el('div', 'traka-krajevi');
-        krajevi.appendChild(el('span', null, eur(t.od_eur)));
-        krajevi.appendChild(el('span', null, eur(t.do_eur)));
-        traka.appendChild(krajevi);
-        f.appendChild(traka);
-        const tekstPolozaja = {
-          ispod: 'Tražena cijena je ispod procijenjenog fer raspona.',
-          unutar: 'Tražena cijena je unutar procijenjenog fer raspona.',
-          iznad: 'Tražena cijena je iznad procijenjenog fer raspona.',
-        }[t.polozaj];
-        f.appendChild(el('p', 'polozaj', tekstPolozaja));
-        if (nemaCijene && jeBroj(rucnaCijena)) f.appendChild(rucnaNapomena());
+      if (vrstaBezProcjene) {
+        f.appendChild(el('p', null, 'Fer raspon se za ovu vrstu nekretnine ne izračunava.'));
       } else {
-        const polozaj = el('p', 'polozaj');
-        polozaj.appendChild(document.createTextNode('Pozicija tražene cijene na traci fer vrijednosti: '));
-        polozaj.appendChild(vrijednost(null, null, 'racun', razlozi.traka));
-        f.appendChild(polozaj);
+        const fv = a.fer_vrijednost;
+        const raspon = jeBroj(fv.min_eur) && jeBroj(fv.max_eur) ? `${eur(fv.min_eur)} – ${eur(fv.max_eur)}` : null;
+        f.appendChild(vrijednost(raspon, 'raspon', 'procjena')).style.display = 'block';
+        const poM2 = jeBroj(iz.fer_po_m2.min) && jeBroj(iz.fer_po_m2.max)
+          ? `${eur(iz.fer_po_m2.min)} – ${eur(iz.fer_po_m2.max)} po m²` : null;
+        if (poM2) f.appendChild(el('div', 'raspon-po-m2', poM2));
+        else if (raspon) f.appendChild(vrijednost(null, 'raspon-po-m2', 'racun', razlozi.fer_po_m2));
+        if (iz.traka) {
+          const t = iz.traka;
+          const traka = el('div', 'traka');
+          const ferDio = el('div', 'traka-fer');
+          ferDio.style.left = t.fer_od_posto + '%';
+          ferDio.style.width = Math.max(t.fer_do_posto - t.fer_od_posto, 1) + '%';
+          traka.appendChild(ferDio);
+          const marker = el('div', 'traka-cijena');
+          marker.style.left = t.cijena_posto + '%';
+          traka.appendChild(marker);
+          const oznaka = el('div', 'traka-oznaka', `Tražena: ${eur(cijena)}`);
+          oznaka.style.left = Math.min(85, Math.max(15, t.cijena_posto)) + '%';
+          traka.appendChild(oznaka);
+          const krajevi = el('div', 'traka-krajevi');
+          krajevi.appendChild(el('span', null, eur(t.od_eur)));
+          krajevi.appendChild(el('span', null, eur(t.do_eur)));
+          traka.appendChild(krajevi);
+          f.appendChild(traka);
+          const tekstPolozaja = {
+            ispod: 'Tražena cijena je ispod procijenjenog fer raspona.',
+            unutar: 'Tražena cijena je unutar procijenjenog fer raspona.',
+            iznad: 'Tražena cijena je iznad procijenjenog fer raspona.',
+          }[t.polozaj];
+          f.appendChild(el('p', 'polozaj', tekstPolozaja));
+          if (nemaCijene && jeBroj(rucnaCijena)) f.appendChild(rucnaNapomena());
+        } else {
+          const polozaj = el('p', 'polozaj');
+          polozaj.appendChild(document.createTextNode('Pozicija tražene cijene na traci fer vrijednosti: '));
+          polozaj.appendChild(vrijednost(null, null, 'racun', razlozi.traka));
+          f.appendChild(polozaj);
+        }
+        f.appendChild(el('span', 'chip ' + fv.pouzdanost, POUZDANOST[fv.pouzdanost]));
+        // Obrazloženje se slaže iz istog popisa korekcija i izračunatih brojeva (polazište → korekcije → zbroj → raspon).
+        f.appendChild(el('p', null, fv.izracun ? PropIQIzracuni.obrazlozenjeFer(fv.izracun) : fv.obrazlozenje));
+        if (fv.bez_reference) f.appendChild(el('p', 'referenca-napomena', 'Za ovu lokaciju nema referentnog medijana: raspon je izravna procjena modela, bez izračuna iz korekcija, pa je manje provjerljiv.'));
+        f.appendChild(el('p', 'referenca-napomena', referencaTekst(referenca)));
       }
-      f.appendChild(el('span', 'chip ' + fv.pouzdanost, POUZDANOST[fv.pouzdanost]));
-      // Obrazloženje se slaže iz istog popisa korekcija i izračunatih brojeva (polazište → korekcije → zbroj → raspon).
-      f.appendChild(el('p', null, fv.izracun ? PropIQIzracuni.obrazlozenjeFer(fv.izracun) : fv.obrazlozenje));
-      if (fv.bez_reference) f.appendChild(el('p', 'referenca-napomena', 'Za ovu lokaciju nema referentnog medijana: raspon je izravna procjena modela, bez izračuna iz korekcija, pa je manje provjerljiv.'));
-      f.appendChild(el('p', 'referenca-napomena', referencaTekst(referenca)));
       frag.appendChild(f);
 
       // d) prinos
-      const pr = kartica('prinos', 'Prinos od najma');
-      const mp = el('div', 'metrike cetiri');
-      mp.appendChild(metrika('Bruto prinos', posto(iz.bruto_prinos), 'racun', razlozi.bruto_prinos));
-      mp.appendChild(metrika('Neto prinos', posto(iz.neto_prinos), 'racun', razlozi.neto_prinos));
-      mp.appendChild(metrika('Dugoročni najam', eur(a.najam.dugorocni_mj_eur) && `${eur(a.najam.dugorocni_mj_eur)} / mj.`, 'procjena'));
-      mp.appendChild(metrika('Godine povrata', jeBroj(iz.godine_povrata) ? `${NF1.format(iz.godine_povrata)} god.` : null, 'racun', razlozi.godine_povrata));
-      pr.appendChild(mp);
-      if (nemaCijene && jeBroj(rucnaCijena)) pr.appendChild(rucnaNapomena());
-      if (jeBroj(a.najam.turisticki_godisnje_eur)) {
-        const tur = `Turistički najam: procjena ${eur(a.najam.turisticki_godisnje_eur)} godišnje` +
-          (jeBroj(iz.bruto_prinos_turisticki) ? ` (bruto prinos ${posto(iz.bruto_prinos_turisticki)}).` : '.');
-        pr.appendChild(el('p', null, tur));
-      }
-      pr.appendChild(lista(iz.pretpostavke, 'napomene'));
-      const najamNapomena = najamTekst(a.najam);
-      if (najamNapomena) pr.appendChild(el('p', 'referenca-napomena', najamNapomena));
-      frag.appendChild(pr);
+      if (!vrstaBezProcjene) {
+        const pr = kartica('prinos', 'Prinos od najma');
+        const mp = el('div', 'metrike cetiri');
+        mp.appendChild(metrika('Bruto prinos', posto(iz.bruto_prinos), 'racun', razlozi.bruto_prinos));
+        mp.appendChild(metrika('Neto prinos', posto(iz.neto_prinos), 'racun', razlozi.neto_prinos));
+        mp.appendChild(metrika('Dugoročni najam', eur(a.najam.dugorocni_mj_eur) && `${eur(a.najam.dugorocni_mj_eur)} / mj.`, 'procjena'));
+        mp.appendChild(metrika('Godine povrata', jeBroj(iz.godine_povrata) ? `${NF1.format(iz.godine_povrata)} god.` : null, 'racun', razlozi.godine_povrata));
+        pr.appendChild(mp);
+        if (nemaCijene && jeBroj(rucnaCijena)) pr.appendChild(rucnaNapomena());
+        if (jeBroj(a.najam.turisticki_godisnje_eur)) {
+          const tur = `Turistički najam: procjena ${eur(a.najam.turisticki_godisnje_eur)} godišnje` +
+            (jeBroj(iz.bruto_prinos_turisticki) ? ` (bruto prinos ${posto(iz.bruto_prinos_turisticki)}).` : '.');
+          pr.appendChild(el('p', null, tur));
+        }
+        pr.appendChild(lista(iz.pretpostavke, 'napomene'));
+        const najamNapomena = najamTekst(a.najam);
+        if (najamNapomena) pr.appendChild(el('p', 'referenca-napomena', najamNapomena));
+        frag.appendChild(pr);
 
+      }
       // e) rizici + porez na promet
       const r = kartica('rizici', 'Rizici');
       if (a.rizici.length) {
@@ -1059,16 +1108,18 @@
       // f) pregovaranje
       const n = kartica('pregovaranje', 'Strategija pregovaranja');
       const pn = a.pregovaranje;
-      n.appendChild(el('div', 'metrika-label', 'Ciljana ponuda'));
-      const pRed = el('div', 'ponuda-red');
-      pRed.appendChild(vrijednost(jeBroj(iz.ciljana_ponuda_eur) ? eur(iz.ciljana_ponuda_eur) : null, 'ponuda', 'procjena', razlozi.usteda));
-      if (jeBroj(iz.usteda_eur)) {
-        pRed.appendChild(el('span', 'usteda', `ušteda ${eur(iz.usteda_eur)} (${posto(iz.usteda_posto)})`));
-      } else if (iz.ciljana_ponuda_napomena) {
-        pRed.appendChild(el('span', 'usteda', iz.ciljana_ponuda_napomena));
+      if (!vrstaBezProcjene) {
+        n.appendChild(el('div', 'metrika-label', 'Ciljana ponuda'));
+        const pRed = el('div', 'ponuda-red');
+        pRed.appendChild(vrijednost(jeBroj(iz.ciljana_ponuda_eur) ? eur(iz.ciljana_ponuda_eur) : null, 'ponuda', 'procjena', razlozi.usteda));
+        if (jeBroj(iz.usteda_eur)) {
+          pRed.appendChild(el('span', 'usteda', `ušteda ${eur(iz.usteda_eur)} (${posto(iz.usteda_posto)})`));
+        } else if (iz.ciljana_ponuda_napomena) {
+          pRed.appendChild(el('span', 'usteda', iz.ciljana_ponuda_napomena));
+        }
+        n.appendChild(pRed);
+        if (nemaCijene && jeBroj(rucnaCijena) && jeBroj(iz.ciljana_ponuda_eur)) n.appendChild(rucnaNapomena());
       }
-      n.appendChild(pRed);
-      if (nemaCijene && jeBroj(rucnaCijena) && jeBroj(iz.ciljana_ponuda_eur)) n.appendChild(rucnaNapomena());
       if (pn.aduti.length) { n.appendChild(el('h3', null, 'Tvoji aduti')); n.appendChild(lista(pn.aduti)); }
       if (pn.pitanja_prodavatelju.length) { n.appendChild(el('h3', null, 'Pitanja za prodavatelja')); n.appendChild(lista(pn.pitanja_prodavatelju)); }
       frag.appendChild(n);
@@ -1101,6 +1152,7 @@
 
     function prikaziAnalizu(rezultat) {
       bezPorezaNaPromet = rezultat.bez_poreza_na_promet === true;
+      vrstaBezProcjene = rezultat.vrsta && typeof rezultat.vrsta.poruka === 'string' ? rezultat.vrsta : null;
       analizaEl.replaceChildren(izgradiIzvjestaj(rezultat.analiza, rezultat.izracuni, undefined, rezultat.uneseno, rezultat.referenca));
       hide(loadingEl);
       hide(errorEl);
@@ -1198,7 +1250,19 @@
         loadingTekstEl.textContent = FAZE.procjena;
         let procjenaId = procitajSpremljeniId(data.request_id);
         if (!procjenaId) {
-          const a = await izvrsiKorak({ ...data, korak: 'procjena' });
+          let a = await izvrsiKorak({ ...data, korak: 'procjena' });
+          // Oglas opisuje vrstu bez procjene vrijednosti, a vrsta nije odabrana u formi: poslužitelj traži potvrdu
+          // prije nego što potroši analizu. Izbor se sprema u podatke (F5 ga ne pita ponovno).
+          if (a.status === 409 && a.payload.potvrda_vrste) {
+            const izbor = await potvrdiVrstu(a.payload.potvrda_vrste);
+            data = izbor === 'stan'
+              ? { ...data, podaci: { ...(data.podaci || {}), vrsta_nekretnine: 'stan' } }
+              : { ...data, potvrda_vrste: true };
+            try { sessionStorage.setItem('propiq_analiza_data', JSON.stringify(data)); } catch {}
+            loadingTekstEl.textContent = FAZE.procjena;
+            loadingEl.style.display = ''; // vraća CSS prikaz (flex)
+            a = await izvrsiKorak({ ...data, korak: 'procjena' });
+          }
           if (!a.ok || !a.payload.procjena_id) {
             console.error('Korak A nije uspio:', a.status, Object.keys(a.payload));
             showError(porukaGreskeKoraka(a), a.status === 403);

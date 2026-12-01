@@ -53,6 +53,7 @@
   const MAX_TEKST_POLJA = 80;
   const LIFT = ['da', 'ne'];
   const PARKING = ['da', 'ne', 'javni'];
+  const VRSTE = ['stan', 'kuca', 'zemljiste', 'poslovni', 'ostalo']; // vrijednost se procjenjuje samo za 'stan' (netlify/lib/korekcije.mjs)
 
   // Broj iz teksta ili broja: "58,5" i "58.5" vrijede; sve drugo je null.
   function parsirajBroj(v) {
@@ -95,7 +96,7 @@
       if (/[<>\u0000-\u001f]/.test(ulaz[kljuc])) return greska(`${naziv}: sadrži nedopuštene znakove.`);
       podaci[kljuc] = ulaz[kljuc].trim();
     }
-    for (const [kljuc, naziv, dopusteno] of [['lift', 'Lift', LIFT], ['parking', 'Parking', PARKING]]) {
+    for (const [kljuc, naziv, dopusteno] of [['lift', 'Lift', LIFT], ['parking', 'Parking', PARKING], ['vrsta_nekretnine', 'Vrsta nekretnine', VRSTE]]) {
       if (prazno(ulaz[kljuc])) continue;
       if (!dopusteno.includes(ulaz[kljuc])) return greska(`${naziv}: dopuštene vrijednosti su ${dopusteno.join(' / ')}.`);
       podaci[kljuc] = ulaz[kljuc];
