@@ -253,3 +253,32 @@ test('index.html: poziv skripte plaćanja je u try/catch, pa njezina greška ne 
   assert.match(html, /try\s*\{\s*PropIQPlacanje\.primijeni\(document\);?\s*\}\s*catch/);
   assert.ok(!/^\s*PropIQPlacanje\.primijeni/m.test(html), 'nema nezaštićenog poziva');
 });
+
+// ── Vrsta nekretnine: tvrdnje na stranici moraju odgovarati onome što PropIQ procjenjuje ──
+test('FAQ: stavka o vrstama nekretnina i istinita stavka o Free planu (bez "potpune analize" i "sve funkcionalnosti")', () => {
+  const html = fs.readFileSync(javno('index.html'), 'utf8');
+  assert.match(html, /Koje nekretnine PropIQ procjenjuje\?/);
+  assert.match(html, /PropIQ procjenjuje vrijednost stanova i apartmana jer se polazište procjene temelji na medijanima stvarno plaćenih cijena stanova\./);
+  assert.doesNotMatch(html, /potpune analize/);
+  assert.doesNotMatch(html, /sve funkcionalnosti/);
+});
+
+test('forma: upozorenje ispod izbornika vrste postoji i skriveno je dok se ne odabere vrsta koja nije stan', () => {
+  const html = fs.readFileSync(javno('index.html'), 'utf8');
+  assert.match(html, /<p class="vrsta-upozorenje" id="kp_vrsta_upozorenje" role="status" hidden>Za ovu vrstu nekretnine PropIQ ne procjenjuje vrijednost\./);
+  assert.match(html, /Analiza se i dalje broji kao jedna analiza iz tvog plana\.<\/p>/);
+});
+
+test('rezultat.html: potvrda vrste s oba gumba prije trošenja analize', () => {
+  const html = fs.readFileSync(javno('rezultat.html'), 'utf8');
+  assert.match(html, /id="potvrda-vrste-nastavi">Nastavi bez procjene</);
+  assert.match(html, /id="potvrda-vrste-stan">Ipak je stan\/apartman</);
+  assert.match(html, /a\.status === 409 && a\.payload\.potvrda_vrste/);
+});
+
+test('uvjeti korištenja: procjena vrijednosti i preporuke samo za stanove i apartmane', () => {
+  const html = fs.readFileSync(javno('uvjeti-koristenja.html'), 'utf8');
+  assert.match(html, /Za stanove i apartmane analiza uključuje procjenu tržišne vrijednosti/);
+  assert.match(html, /analiza ne uključuje procjenu vrijednosti ni preporuku, nego samo rizike i pitanja za prodavatelja\./);
+  assert.doesNotMatch(html, /<p>[^<]*PropIQ je alat[^<]*Analiza uključuje procjenu/);
+});

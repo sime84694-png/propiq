@@ -1783,3 +1783,126 @@ test('zakazana funkcija: briše istekle satne i dnevne brojače po IP-u, aktivne
   assert.deepEqual(obrisati.map((k) => blobs.has(k)), [false, false, false, false]);
   assert.deepEqual(ostaju.map((k) => blobs.has(k)), [true, true, true]);
 });
+
+// ── Vrsta nekretnine: vrijednost se procjenjuje samo za stanove i apartmane ──
+test('kuća: bez fer raspona, preporuke i ocjene; poruka u izvještaju; model se ne pita za procjenu; troši jednu analizu', async () => {
+  const pozivi = [];
+  mockFetch({});
+  const staraProcjena = procjenaOdgovor;
+  procjenaOdgovor = (t) => { pozivi.push('procjena'); return staraProcjena(t); };
+  claudeOdgovor = () => claudeStream(izvjestajJson({ naslov: 'Kuća, Split, 120 m²', preporuka: 'pregovaraj', ocjena: 5 }));
+  const r = await pozovi({ email: 'kuca@primjer.hr', oglas_tekst: 'Prodaje se samostojeća kuća s okućnicom, Split, 120 m2', podaci: { cijena_eur: 300000, grad: 'Split' }, potvrda_vrste: true });
+  assert.equal(r.status, 200);
+  assert.deepEqual(pozivi, [], 'poziv 1 (procjena) se ne šalje modelu');
+  assert.equal(r.a.procjena.fer_vrijednost.min_eur, null);
+  assert.equal(r.a.procjena.fer_vrijednost.max_eur, null);
+  const { analiza, izracuni, vrsta, referenca } = r.body.rezultat;
+  assert.equal(analiza.preporuka, null);
+  assert.equal(analiza.ocjena, null);
+  assert.equal(analiza.cijena_eur, 300000);
+  assert.equal(analiza.fer_vrijednost.min_eur, null);
+  assert.equal(izracuni.ciljana_ponuda_eur, null);
+  assert.equal(referenca, null, 'medijan stanova se ne prikazuje uz kuću');
+  assert.equal(vrsta.vrijednost, 'kuca');
+  assert.equal(vrsta.poruka, 'PropIQ trenutno procjenjuje vrijednost samo stanova i apartmana. Za kuću prikazujemo rizike i pitanja, bez fer raspona. Ova analiza se broji kao jedna analiza iz tvog plana.');
+  assert.equal(analiza.pregovaranje.pitanja_prodavatelju.length > 0, true, 'rizici i pitanja se i dalje daju');
+  assert.equal(iskoristeno('kuca@primjer.hr'), 1, 'analiza bez raspona troši jednu analizu');
+});
+
+test('vrsta iz forme ima prednost pred oglasom; nepoznata vrijednost forme se odbija', async () => {
+  mockFetch({});
+  const r = await pozovi({ email: 'forma@primjer.hr', oglas_tekst: 'Prodaje se stan 70 m2, Split', podaci: { vrsta_nekretnine: 'zemljiste' } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.rezultat.vrsta.vrijednost, 'zemljiste');
+  assert.match(r.body.rezultat.vrsta.poruka, /Za zemljište prikazujemo/);
+  const kriva = await korak({ korak: 'procjena', email: 'forma2@primjer.hr', oglas_tekst: 'Stan', podaci: { vrsta_nekretnine: 'dvorac' } });
+  assert.equal(kriva.status, 400);
+  assert.match(kriva.body.error, /Vrsta nekretnine/);
+  assert.equal(iskoristeno('forma2@primjer.hr'), 0, 'neispravan unos ne troši analizu');
+});
+
+test('stan radi kao prije: raspon i preporuka postoje, u rezultatu nema vrste', async () => {
+  mockFetch({});
+  const r = await pozovi({ email: 'stanvrsta@primjer.hr', oglas_tekst: 'Prodaje se dvosoban stan 70 m2, Split', podaci: { cijena_eur: 240000, povrsina_m2: 70, grad: 'Split' } });
+  assert.equal(r.status, 200);
+  assert.ok(r.a.procjena.fer_vrijednost.min_eur > 0);
+  assert.deepEqual(r.a.procjena.vrsta, { vrijednost: 'stan', izvor: 'kod' });
+  assert.ok(['povoljno', 'pregovaraj', 'oprez'].includes(r.body.rezultat.analiza.preporuka), 'preporuka iz raspona kao prije');
+  assert.ok(Number.isInteger(r.body.rezultat.analiza.ocjena));
+  assert.ok(r.body.rezultat.referenca);
+  assert.equal('vrsta' in r.body.rezultat, false);
+  assert.ok(!r.body.rezultat.analiza.nedostajuci_podaci.some((t) => /vrstu nekretnine/i.test(t)));
+});
+
+test('kuća prepoznata iz oglasa bez vrste u formi: 409 s potvrdom, kvota se ne troši i model se ne zove', async () => {
+  const pozivi = mockFetch({});
+  const r = await korak({ korak: 'procjena', email: 'potvrda@primjer.hr', oglas_tekst: 'Prodaje se samostojeća kuća s okućnicom, Split, 120 m2' });
+  assert.equal(r.status, 409);
+  assert.deepEqual(r.body.potvrda_vrste, { vrijednost: 'kuca', naziv: 'kuća' });
+  assert.equal(iskoristeno('potvrda@primjer.hr'), 0, 'bez potvrde se analiza ne troši');
+  assert.equal(pozivi.filter((p) => p.startsWith('/v1/messages')).length, 0, 'model se ne zove');
+  assert.equal([...blobs.keys()].some((k) => k.startsWith('propiq-procjene/')), false, 'zapis analize ne nastaje');
+  // potvrda_vrste mora biti točno true (ne "true" ni 1)
+  for (const kriva of ['true', 1, 'da']) {
+    const k = await korak({ korak: 'procjena', email: 'potvrda@primjer.hr', oglas_tekst: 'Prodaje se samostojeća kuća s okućnicom, Split, 120 m2', potvrda_vrste: kriva });
+    assert.equal(k.status, 409, String(kriva));
+  }
+});
+
+test('kuća iz oglasa uz potvrdu: analiza bez procjene troši jednu analizu', async () => {
+  mockFetch({});
+  const r = await pozovi({ email: 'potvrdjeno@primjer.hr', oglas_tekst: 'Prodaje se samostojeća kuća s okućnicom, Split, 120 m2', podaci: { cijena_eur: 300000 }, potvrda_vrste: true });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.rezultat.vrsta.vrijednost, 'kuca');
+  assert.match(r.body.rezultat.vrsta.poruka, /broji kao jedna analiza/);
+  assert.equal(iskoristeno('potvrdjeno@primjer.hr'), 1);
+});
+
+test('kuća odabrana u formi: nema potvrde (korisnik je upozoren ispod izbornika), troši jednu analizu', async () => {
+  mockFetch({});
+  const r = await pozovi({ email: 'formakuca@primjer.hr', oglas_tekst: 'Prodaje se samostojeća kuća, Split', podaci: { vrsta_nekretnine: 'kuca' } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.rezultat.vrsta.izvor, 'forma');
+  assert.equal(iskoristeno('formakuca@primjer.hr'), 1);
+});
+
+test('vrstu bez procjene prepoznao je tek model: analiza se ne naplaćuje i poruka to kaže', async () => {
+  mockFetch({});
+  procjenaOdgovor = () => claudeStream(korekcijeJson({ cinjenice: { ...BEZ_CINJENICA, vrsta_nekretnine: { vrijednost: 'kuca', citat: 'obiteljska kuća' } } }));
+  claudeOdgovor = () => claudeStream(izvjestajJson({ preporuka: 'pregovaraj', ocjena: 5 }));
+  const oglas = 'U blizini centra: obiteljska kuća 120 m2, Split';
+  const r = await pozovi({ email: 'model@primjer.hr', oglas_tekst: oglas, podaci: { cijena_eur: 300000 } });
+  assert.equal(r.status, 200, r.body.greska);
+  assert.deepEqual(r.a.procjena.vrsta, { vrijednost: 'kuca', izvor: 'model' });
+  assert.equal(r.a.procjena.fer_vrijednost.min_eur, null);
+  assert.match(r.a.procjena.fer_vrijednost.obrazlozenje, /Ova analiza se ne broji u tvoj plan\.$/);
+  assert.equal(r.body.rezultat.analiza.preporuka, null);
+  assert.equal(r.body.rezultat.vrsta.poruka, 'PropIQ trenutno procjenjuje vrijednost samo stanova i apartmana. Za kuću prikazujemo rizike i pitanja, bez fer raspona. Ova analiza se ne broji u tvoj plan.');
+  assert.equal(iskoristeno('model@primjer.hr'), 0, 'analiza bez upozorenja prije slanja se ne naplaćuje');
+});
+
+test('analiza bez naplate: ponovljena cijena nakon pada ne rezervira jedinicu ponovno', async () => {
+  mockFetch({});
+  procjenaOdgovor = () => claudeStream(korekcijeJson({ cinjenice: { ...BEZ_CINJENICA, vrsta_nekretnine: { vrijednost: 'kuca', citat: 'obiteljska kuća' } } }));
+  const tijelo = { email: 'modelpad@primjer.hr', oglas_tekst: 'U blizini centra: obiteljska kuća 120 m2, Split' };
+  const ip = novaIp();
+  const a = await korak({ ...tijelo, korak: 'procjena' }, { ip });
+  assert.equal(a.status, 200);
+  assert.equal(iskoristeno('modelpad@primjer.hr'), 0);
+  claudeOdgovor = () => new Response('{"type":"error"}', { status: 529 });
+  const b1 = await korak({ ...tijelo, korak: 'cijena', procjena_id: a.body.procjena_id }, { ip });
+  assert.equal(b1.status, 502);
+  claudeOdgovor = () => claudeStream(izvjestajJson({ preporuka: null, ocjena: null }));
+  const b2 = await korak({ ...tijelo, korak: 'cijena', procjena_id: a.body.procjena_id }, { ip });
+  assert.equal(b2.status, 200, b2.body.error);
+  assert.equal(iskoristeno('modelpad@primjer.hr'), 0);
+});
+
+test('nepoznata vrsta: procjena kao za stan, uz stavku među podacima koje treba provjeriti', async () => {
+  mockFetch({});
+  const r = await pozovi({ email: 'nepoznata@primjer.hr', oglas_tekst: 'Prodaje se nekretnina 70 m2, Split', podaci: { cijena_eur: 240000, grad: 'Split' } });
+  assert.equal(r.status, 200);
+  assert.ok(r.a.procjena.fer_vrijednost.min_eur > 0);
+  assert.ok(['povoljno', 'pregovaraj', 'oprez'].includes(r.body.rezultat.analiza.preporuka));
+  assert.equal(r.body.rezultat.analiza.nedostajuci_podaci[0], 'Provjeri vrstu nekretnine — procjena pretpostavlja stan');
+});

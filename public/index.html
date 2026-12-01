@@ -1390,6 +1390,8 @@
     .form-greska.visible { display: block; }
 
     .form-note { margin: 16px 4px 0; text-align: center; font-size: 0.85rem; line-height: 1.5; color: var(--m-c60); }
+    .vrsta-upozorenje { margin: -4px 4px 14px; padding: 10px 12px; border-radius: 10px; font-size: 0.85rem; line-height: 1.5; color: var(--ink-800); background: var(--ink-100, rgba(0,0,0,0.04)); border: 1px solid var(--ink-200); }
+    .vrsta-upozorenje[hidden] { display: none; }
 
     /* Gumb: pill, krem kao u hero sekciji, zlato samo kao akcent. Na dnu ekrana, s blagim gradijentom */
     .form-akcija {
@@ -1852,7 +1854,7 @@
     <div class="how-step fade-in" style="transition-delay:0.12s">
       <div class="how-num">02</div>
       <div class="how-title">AI analizira</div>
-      <p class="how-desc">PropIQ iz teksta oglasa iščita lokaciju, cijenu, kvadraturu i stanje, a polazište procjene su medijani stvarno plaćenih cijena (Pregled tržišta nekretnina 2025., DZS indeks). AI iz oglasa samo izvlači činjenice (lift, kat, parking, stanje…), postotke korekcija određuje fiksna tablica pravila PropIQ-a, a raspon i brojke zbraja sustav.</p>
+      <p class="how-desc">PropIQ iz teksta oglasa iščita lokaciju, cijenu, kvadraturu i stanje, a polazište procjene su medijani stvarno plaćenih cijena (Pregled tržišta nekretnina 2025., DZS indeks). AI iz oglasa samo izvlači činjenice (lift, kat, parking, stanje…), postotke korekcija određuje fiksna tablica pravila PropIQ-a, a raspon i brojke zbraja sustav. PropIQ procjenjuje vrijednost stanova i apartmana.</p>
     </div>
     <div class="how-divider"></div>
     <div class="how-step fade-in" style="transition-delay:0.24s">
@@ -2114,6 +2116,20 @@
 
       <div class="faq-item">
         <button class="faq-question">
+          Koje nekretnine PropIQ procjenjuje?
+          <span class="faq-indicator">
+            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <line x1="6" y1="1" x2="6" y2="11"/><line x1="1" y1="6" x2="11" y2="6"/>
+            </svg>
+          </span>
+        </button>
+        <div class="faq-answer">
+          <p>PropIQ procjenjuje vrijednost stanova i apartmana jer se polazište procjene temelji na medijanima stvarno plaćenih cijena stanova. Za kuće, zemljišta, poslovne prostore, garaže, parkirna mjesta, spremišta i vezove izvještaj sadrži rizike i pitanja za prodavatelja, ali bez fer raspona, procjene najma, ciljane ponude i preporuke. Prije slanja takve analize upozorit ćemo te, a ona se broji kao jedna analiza iz plana.</p>
+        </div>
+      </div>
+
+      <div class="faq-item">
+        <button class="faq-question">
           Radi li s Njuškalom i ostalim oglasnicima?
           <span class="faq-indicator">
             <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -2164,7 +2180,7 @@
           </span>
         </button>
         <div class="faq-answer">
-          <p>Apsolutno. Free plan uključuje 3 potpune analize ukupno, jednokratno i bez unosa kartice. Možeš testirati sve funkcionalnosti i uvjeriti se u kvalitetu izvještaja prije nego se odlučiš za plaćeni plan. Nadogradnja je dostupna u bilo kojem trenutku.</p>
+          <p>Apsolutno. Free plan uključuje 3 analize ukupno, jednokratno i bez unosa kartice. Za stanove i apartmane analiza sadrži procjenu fer vrijednosti, najma i preporuku, a za ostale vrste nekretnina rizike i pitanja za prodavatelja. Tako možeš provjeriti kvalitetu izvještaja prije nego se odlučiš za plaćeni plan. Nadogradnja je dostupna u bilo kojem trenutku.</p>
         </div>
       </div>
 
@@ -2256,6 +2272,13 @@
               <input type="text" id="kp_kvart" name="kvart" placeholder="npr. Trešnjevka" maxlength="80">
             </div>
           </div>
+          <div class="form-row">
+            <div class="form-group sel">
+              <label for="kp_vrsta">Vrsta nekretnine</label>
+              <select id="kp_vrsta" name="vrsta_nekretnine" aria-describedby="kp_vrsta_upozorenje"><option value="">—</option><option value="stan">Stan/apartman</option><option value="kuca">Kuća</option><option value="zemljiste">Zemljište</option><option value="poslovni">Poslovni prostor</option><option value="ostalo">Ostalo (garaža, parking, spremište)</option></select>
+            </div>
+          </div>
+          <p class="vrsta-upozorenje" id="kp_vrsta_upozorenje" role="status" hidden>Za ovu vrstu nekretnine PropIQ ne procjenjuje vrijednost. Izvještaj neće sadržavati fer raspon, procjenu najma, ciljanu ponudu ni preporuku, nego samo rizike i pitanja za prodavatelja. Analiza se i dalje broji kao jedna analiza iz tvog plana.</p>
           <details class="vise-detalja" id="kp_vise">
             <summary><span class="plus" aria-hidden="true"></span>Više detalja</summary>
             <div class="form-row">
@@ -2564,6 +2587,7 @@
       $('zahtjev-form').reset();
       $('kp_vise').open = false;
       $('kp_blok').open = false;
+      $('kp_vrsta_upozorenje').hidden = true;
       ['form-greska', 'email-greska'].forEach(id => { $(id).classList.remove('visible'); $(id).textContent = ''; });
       ['form-submit-btn', 'dalje-btn'].forEach(id => { const b = $(id); b.disabled = false; b.classList.remove('loading'); });
       korak = 1;
@@ -2682,8 +2706,12 @@
       g.textContent = poruka; g.classList.add('visible');
       $('email').focus({ preventScroll: true });
     }
-    ['oglas_tekst', 'kp_cijena', 'kp_povrsina', 'kp_grad', 'kp_kvart', 'kp_kat', 'kp_godina', 'kp_lift', 'kp_parking']
+    ['oglas_tekst', 'kp_cijena', 'kp_povrsina', 'kp_grad', 'kp_kvart', 'kp_kat', 'kp_godina', 'kp_lift', 'kp_parking', 'kp_vrsta']
       .forEach(id => $(id).addEventListener('input', () => $('form-greska').classList.remove('visible')));
+    // Vrsta bez procjene vrijednosti (sve osim stana): upozorenje prije slanja, jer analiza i dalje troši jednu jedinicu.
+    const osvjeziUpozorenjeVrste = () => { const v = $('kp_vrsta').value; $('kp_vrsta_upozorenje').hidden = v === '' || v === 'stan'; };
+    $('kp_vrsta').addEventListener('change', osvjeziUpozorenjeVrste);
+    osvjeziUpozorenjeVrste();
     $('email').addEventListener('input', () => { $('email-greska').classList.remove('visible'); osvjeziKorake(); });
     $('oglas_tekst').addEventListener('input', autoRast);
     window.addEventListener('resize', autoRast);
@@ -2713,7 +2741,7 @@
       const polje = (id) => $(id).value;
       const pv = PropIQIzracuni.validirajPodatke({
         cijena_eur: polje('kp_cijena'), povrsina_m2: polje('kp_povrsina'), grad: polje('kp_grad'), kvart: polje('kp_kvart'),
-        kat: polje('kp_kat'), godina_gradnje: polje('kp_godina'), lift: polje('kp_lift'), parking: polje('kp_parking'),
+        kat: polje('kp_kat'), godina_gradnje: polje('kp_godina'), lift: polje('kp_lift'), parking: polje('kp_parking'), vrsta_nekretnine: polje('kp_vrsta'),
       });
       if (!pv.ok) { $('kp_blok').open = true; prikaziGresku(pv.razlog); return null; }
       if (!PropIQIzracuni.mozeAnaliza(polje('oglas_tekst'), pv.podaci)) {

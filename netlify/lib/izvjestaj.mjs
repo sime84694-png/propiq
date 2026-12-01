@@ -4,7 +4,7 @@
 import izracuni from '../../public/assets/js/izracuni.js';
 import { obradiTekst, provjeriOmjere, provjeriPonudu, recenice } from './jezik.mjs';
 import { provjeriSazetak, omjerCijene, prvaRecenicaSazetka, iznosiIzOglasa, sazetakIzKoda } from './sazetak.mjs';
-import { CINJENICE_SHEMA, skupiCinjenice, korekcijeIzCinjenica } from './korekcije.mjs';
+import { CINJENICE_SHEMA, skupiCinjenice, korekcijeIzCinjenica, odrediVrstu, jeBezProcjene, porukaBezProcjene } from './korekcije.mjs';
 
 export { cinjeniceSazetka, omjerCijene, prvaRecenicaSazetka, tekstCinjenicaSazetka, provjeriSazetak } from './sazetak.mjs';
 
@@ -341,7 +341,7 @@ function popraviTekstove(a, cijena, fer, obrada) {
 
 // Vraća { ok: true, analiza, obrada } (očišćena kopija; obrada = jezične promjene za log) ili { ok: false, razlog }.
 // slozi: prvu rečenicu sažetka (cijena, raspon, razlika, %, omjer) slaže kod, a od modela se zadržava samo prva rečenica.
-export function validirajAnalizu(ulaz, { slozi = false, popravi = false, oglas = '' } = {}) {
+export function validirajAnalizu(ulaz, { slozi = false, popravi = false, oglas = '', bezProcjene = false } = {}) {
   const obrada = [];
   try {
     if (!jeObjekt(ulaz)) ne('korijen nije objekt');
@@ -351,10 +351,11 @@ export function validirajAnalizu(ulaz, { slozi = false, popravi = false, oglas =
     if (!jeObjekt(u.lokacija)) ne('lokacija');
     const cijena = broj(u.cijena_eur, 'cijena_eur', { strogoPozitivan: true, max: 1e9 });
     // Bez cijene nema investicijske ocjene: preporuka i ocjena su null (što god model vratio).
-    // S cijenom su obje obavezne i međusobno konzistentne.
+    // S cijenom su obje obavezne i međusobno konzistentne. Bez procjene vrijednosti (kuća, zemljište, poslovni prostor)
+    // nema raspona s kojim bi se cijena usporedila, pa su obje null i uz cijenu.
     let preporuka = null;
     let ocjena = null;
-    if (cijena !== null) {
+    if (cijena !== null && !bezProcjene) {
       if (!PREPORUKE.includes(u.preporuka)) ne('preporuka');
       if (!Number.isInteger(u.ocjena) || u.ocjena < 1 || u.ocjena > 10) ne('ocjena');
       const [oMin, oMax] = OCJENE_PO_PREPORUCI[u.preporuka];
@@ -410,6 +411,19 @@ export function validirajAnalizu(ulaz, { slozi = false, popravi = false, oglas =
   }
 }
 
+// Procjena kad vrsta nije stan: bez fer raspona i bez najma (oboje bi bili izmišljeni: medijan i pravila vrijede za stanove).
+// Vrijednosti su null, a poruka korisniku je obrazloženje; preporuku i ocjenu tada nema (vidi validirajAnalizu).
+export function procjenaBezVrijednosti(vrsta, { naplaceno = true } = {}) {
+  return {
+    fer_vrijednost: { min_eur: null, max_eur: null, pouzdanost: 'niska', obrazlozenje: porukaBezProcjene(vrsta.vrijednost, { naplaceno }) },
+    najam: { dugorocni_mj_eur: null, turisticki_godisnje_eur: null },
+    vrsta,
+  };
+}
+// Vrsta ulazi u procjenu (sprema se uz nju); za kuću, zemljište i poslovni prostor procjena vrijednosti se ne daje.
+// Nepoznata vrsta se ne sprema (izostanak = nepoznato): procjena izgleda kao prije.
+export const sVrstom = (procjena, vrsta) => (jeBezProcjene(vrsta) ? procjenaBezVrijednosti(vrsta) : vrsta && vrsta.vrijednost !== 'nepoznato' ? { ...procjena, vrsta } : procjena);
+
 // Rezultat poziva 1 (slijepa procjena): { ok: true, procjena: { fer_vrijednost, najam } } ili { ok: false, razlog }.
 // kontekst.medijan_eur_m2 (usklađeni medijan grada): ako postoji, model je vratio činjenice, korekcije daje tablica i raspon računa kod;
 // ako ne, model je sam dao ukupni raspon (raniji oblik) i rezultat se označava bez_reference.
@@ -433,12 +447,14 @@ export function parsirajIValidirajProcjenu(jsonTekst, kontekst = {}) {
     const najam = validirajNajam(obj.najam);
     const obrada = [];
     if (!(kontekst.medijan_eur_m2 > 0)) {
-      return { ok: true, procjena: { fer_vrijednost: { ...validirajFer(obj.fer_vrijednost, obrada), bez_reference: true }, najam }, obrada };
+      const izv = kontekst.izvori || {};
+      const vrsta = odrediVrstu({ podaci: izv.podaci, oglas: izv.oglas });
+      return { ok: true, procjena: sVrstom({ fer_vrijednost: { ...validirajFer(obj.fer_vrijednost, obrada), bez_reference: true }, najam }, vrsta), obrada };
     }
     const odbaceno = [];
     const rezultat = {};
     const fer = izracunajIzCinjenica(obj, kontekst, odbaceno, rezultat);
-    return { ok: true, procjena: { fer_vrijednost: fer, najam }, obrada, cinjenice: rezultat.cinjenice, ...(odbaceno.length ? { odbaceno } : {}) };
+    return { ok: true, procjena: sVrstom({ fer_vrijednost: fer, najam }, rezultat.cinjenice.vrsta_nekretnine), obrada, cinjenice: rezultat.cinjenice, ...(odbaceno.length ? { odbaceno } : {}) };
   } catch (err) {
     // sirovo: što je model stvarno vratio (za dijagnostiku u logu, nikad klijentu).
     if (err instanceof NevaljanOdgovor) return { ok: false, razlog: err.message, sirovo: jeObjekt(obj) ? (obj.cinjenice ?? obj.fer_vrijednost) : obj };
@@ -522,7 +538,7 @@ export function parsirajIValidiraj(jsonTekst, podaci, procjena, opcije = null) {
   if (procjena && jeObjekt(obj)) {
     obj = primijeniPreporuku({ ...obj, fer_vrijednost: procjena.fer_vrijednost, najam: procjena.najam });
   }
-  const v = validirajAnalizu(obj, { slozi: !!podaci && 'cijena_eur' in podaci, oglas, popravi });
+  const v = validirajAnalizu(obj, { slozi: !!podaci && 'cijena_eur' in podaci, oglas, popravi, bezProcjene: !!procjena && jeBezProcjene(procjena.vrsta) });
   return v.ok && jeZadanOglas(opcije) ? { ...v, analiza: ocistiNegacije(v.analiza, { oglas, podaci: podaci || {} }) } : v;
 }
 

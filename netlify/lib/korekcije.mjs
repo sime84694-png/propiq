@@ -39,6 +39,7 @@ const VRIJEDNOSTI = {
   stanje: ['renovirano', 'djelomicno', 'useljivo', 'za_renovaciju', NEPOZNATO],
   energetski_razred: ['A+', 'A', 'B', 'C', 'D', 'E', 'F', 'G', NEPOZNATO],
   pogled_na_more: ['da', NEPOZNATO],
+  vrsta_nekretnine: ['stan', 'kuca', 'zemljiste', 'poslovni', 'ostalo', NEPOZNATO],
 };
 const MAX_CITAT = 80;
 const cinjenicaShema = (vrijednost, opis) => ({
@@ -50,7 +51,7 @@ const cinjenicaShema = (vrijednost, opis) => ({
 });
 export const CINJENICE_SHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['lift', 'kat', 'godina_gradnje', 'parking', 'stanje', 'energetski_razred', 'pogled_na_more'],
+  required: ['lift', 'kat', 'godina_gradnje', 'parking', 'stanje', 'energetski_razred', 'pogled_na_more', 'vrsta_nekretnine'],
   description: 'Činjenice IZRIČITO navedene u tekstu oglasa. Što oglas ne navodi: "nepoznato" (ili null za brojeve) i prazan citat. Postotke korekcija računa sustav, ne ti.',
   properties: {
     lift: cinjenicaShema(VRIJEDNOSTI.lift, '"da"/"ne" samo ako oglas izričito kaže da zgrada ima/nema lift; inače "nepoznato".'),
@@ -60,6 +61,7 @@ export const CINJENICE_SHEMA = {
     stanje: cinjenicaShema(VRIJEDNOSTI.stanje, '"renovirano" = cjelokupna obnova stana; "djelomicno" = obnovljen samo dio (stolarija, kupaonica, kuhinja, podovi...); "useljivo" = namješten/opremljen/useljiv (to NIJE renovirano); "za_renovaciju" = oglas kaže da treba obnovu; inače "nepoznato". Ako je godina obnove u oglasu, uključi je u citat.'),
     energetski_razred: cinjenicaShema(VRIJEDNOSTI.energetski_razred, 'Energetski razred samo ako je izričito naveden; inače "nepoznato".'),
     pogled_na_more: cinjenicaShema(VRIJEDNOSTI.pogled_na_more, '"da" samo ako oglas izričito navodi pogled na more (ne samo blizinu mora); inače "nepoznato".'),
+    vrsta_nekretnine: cinjenicaShema(VRIJEDNOSTI.vrsta_nekretnine, '"stan" = stan ili apartman (i stan u kući); "kuca" = kuća ili vila; "zemljiste" = zemljište/parcela bez objekta; "poslovni" = poslovni prostor, ured, lokal, skladište; "ostalo" = samostalna garaža, garažno/parkirno mjesto, spremište ili vez (ne uz stan); "nepoznato" ako oglas to ne navodi jednoznačno.'),
   },
 };
 
@@ -130,6 +132,93 @@ export function izvuciGodinuObnove(oglas, trenutnaGodina) {
     if (Number(m[1]) <= trenutnaGodina) godine.add(Number(m[1]));
   }
   return godine.size === 1 ? [...godine][0] : null;
+}
+
+// ── vrsta nekretnine: forma > jednoznačno prepoznavanje u kodu > model uz doslovni citat ──
+// PropIQ vrijednost procjenjuje samo za stanove i apartmane: medijan u data/trziste.json je medijan STANOVA.
+export const VRSTE = ['stan', 'kuca', 'zemljiste', 'poslovni', 'ostalo'];
+export const VRSTE_BEZ_PROCJENE = ['kuca', 'zemljiste', 'poslovni', 'ostalo'];
+export const NAZIV_VRSTE = { kuca: 'kuću', zemljiste: 'zemljište', poslovni: 'poslovni prostor', ostalo: 'ovu vrstu nekretnine' }; // 4. padež: "Za kuću prikazujemo…"
+// 1. padež: upute modelu, opis podataka forme i potvrda vrste prije slanja ("Prema tekstu oglasa ovo je kuća.").
+export const NAZIV_VRSTE_NOM = { stan: 'stan/apartman', kuca: 'kuća', zemljiste: 'zemljište', poslovni: 'poslovni prostor', ostalo: 'garaža, parkirno mjesto, spremište ili vez (samostalno)' };
+export const NEDOSTAJE_VRSTA = 'Provjeri vrstu nekretnine — procjena pretpostavlja stan';
+
+// Znak vrste u jednom dijelu rečenice (tekst je normaliziran: bez dijakritika, mala slova, bez interpunkcije).
+const RE_STAN = /\b(?:stan(?:a|u|om|ovi|ova|ovima)?|apartman\w*|garsonijer\w*)\b/;
+const RE_KUCA = /\b(?:vikendic\w*|katnic\w*)\b|\b(?:obiteljsk\w*|samostoje\w*|dvojn\w*|montazn\w*|ugaon\w*|etazn\w*|nedovrsen\w*)\s+kuc\w*|\bkuc(?:a|u)\b|\bvill?(?:a|u)\b/;
+// "Apartmanska kuća", "kuća/vila s tri apartmana": to je kuća (apartmani su u njoj), ne stan.
+const RE_KUCA_S_APARTMANIMA = /\bapartmansk\w*\s+(?:kuc|vil)\w*|\b(?:kuc|vill?)\w*\s+(?:\w+\s+){0,2}?(?:s|sa)\s+(?:\w+\s+)?apartman\w*/;
+// Samostalna garaža, parkirno mjesto, spremište, vez: "ostalo" samo ako nema nijednog drugog znaka vrste ni stambenih riječi.
+const RE_OSTALO = /\bgaraz\w*|\b(?:parkirn|parking)\w*\s+mjest\w*|\bspremist\w*|\bvez\w*\s+(?:za|u)\s+\w+/;
+const RE_STAMBENO = /\w*soban\w*|\bsob[ae]\b|\bkuhinj|\bspavac|\bspavaon|\bkupaon|\bdnevn\w*\s+boravak|\bkat(?:u|a)?\b|\blift|\bgarsonijer/;
+const RE_ZEMLJISTE = /\b(?:zemljist\w*|parcel\w*)\b/;
+const RE_POSLOVNI = /\bposlovn\w*\s+(?:prostor\w*|objekt\w*|zgrad\w*)|\bured(?:a|u|om|i|ima|ski\w*)?\b|\blokal(?:a|u|om|i|e|ima)?\b|\bskladist\w*/;
+const RE_STAN_U_KUCI = /\b(?:stan(?:a|u|om)?|apartman\w*|garsonijer\w*)\b(?:\s+\w+){0,6}?\s+(?:u|na|unutar|iznad|ispod)\s+(?:\w+\s+){0,3}?(?:kuc\w*|vill?\w*)\b/;
+const RE_STAMBENO_POSLOVNO = /\bstambeno\s+poslovn\w*/g; // mješovita namjena: ne kazuje ni "stan" ni "poslovni"
+const RE_RUSEVINA = /\brusevin\w*|\bza\s+rusenj\w*/;
+// Što dolazi iza "gradnje" je planirano, ne postojeće ("zemljište za izgradnju obiteljske kuće", "gradnja stambene zgrade sa 8 stanova").
+const RE_PLANIRANO = /\b(?:izgradnj\w*|gradnj\w*|izgradit\w*|sagradit\w*)\b.*$/;
+
+// Vraća jednu od VRSTE kad je oglas jednoznačan, KONFLIKT kad se vrste miješaju (ili je dvosmisleno), a undefined kad nema znaka.
+export function izvuciVrstu(oglas) {
+  const znakovi = new Set();
+  let stanUKuci = false;
+  // Opis okoline traje do kraja rečenice (i preko zareza); ostalo se čita po dijelovima rečenice.
+  const dijelovi = String(oglas ?? '').split(/[.!?;\n]+/).flatMap((rec) => {
+    const okolina = /\b(?:u\s+(?:neposrednoj\s+)?blizini|u\s+okolici|u\s+susjedstvu|u\s+okruzenju|okruzen\w*)\b/.exec(bezDijakritika(rec));
+    return (okolina ? rec.slice(0, okolina.index) : rec).split(',');
+  }).filter((d) => norm(d));
+  for (const [i, dio] of dijelovi.entries()) {
+    let n = norm(dio).replace(RE_STAMBENO_POSLOVNO, ' ').replace(RE_PLANIRANO, '');
+    if (!n) continue;
+    if (RE_KUCA_S_APARTMANIMA.test(n)) { znakovi.add('kuca'); n = n.replace(RE_KUCA_S_APARTMANIMA, ' '); }
+    // naslov oglasa (prvi dio) kaže što se prodaje; garaža/parking spomenuti kasnije opisuju dodatke, ne nekretninu
+    if (i === 0 && RE_OSTALO.test(n)) znakovi.add('ostalo');
+    if (RE_STAMBENO.test(n)) znakovi.add('stambeno');
+    if (RE_STAN_U_KUCI.test(n)) { stanUKuci = true; znakovi.add('stan'); n = n.replace(RE_STAN_U_KUCI, ' '); }
+    if (RE_STAN.test(n)) znakovi.add('stan');
+    if (RE_KUCA.test(n)) znakovi.add('kuca');
+    if (RE_POSLOVNI.test(n)) znakovi.add('poslovni');
+    if (RE_ZEMLJISTE.test(n)) znakovi.add('zemljiste');
+    if (RE_RUSEVINA.test(n)) znakovi.add('rusevina');
+  }
+  // "Ostalo" i stambene riječi nisu vrste: garaža uz stan/kuću je dio njih, a garaža uz sobe i kuhinju nije samostalna.
+  const stambeno = znakovi.delete('stambeno');
+  if (znakovi.has('ostalo') && (znakovi.size > 1 || stambeno)) {
+    znakovi.delete('ostalo');
+    if (znakovi.size === 0) return KONFLIKT;
+  }
+  // "stan u kući": kuća je zgrada u kojoj je stan, pa kasnije spominjanje te kuće ne mijenja vrstu.
+  if (stanUKuci) znakovi.delete('kuca');
+  // Zemljište uz kuću ("kuća na parceli od 500 m²") je kuća; zemljište uz bilo što drugo, ili ruševina na zemljištu, je dvosmisleno.
+  const rusevina = znakovi.delete('rusevina');
+  if (znakovi.has('zemljiste') && znakovi.size > 1) {
+    znakovi.delete('zemljiste');
+    if (rusevina || znakovi.size !== 1 || !znakovi.has('kuca')) return KONFLIKT;
+  } else if (rusevina && znakovi.has('zemljiste')) return KONFLIKT;
+  if (znakovi.size === 0) return undefined;
+  return znakovi.size === 1 ? [...znakovi][0] : KONFLIKT;
+}
+
+// Konačna vrsta: { vrijednost, izvor }. Nepoznato = oglas ne kaže jednoznačno (ide putem za stan, uz napomenu).
+// modelVrsta: { vrijednost, citat } koje je model izvukao; vrijedi samo ako citat stoji u oglasu i kod u njemu vidi istu vrstu.
+export function odrediVrstu({ podaci = {}, oglas = '', model = null } = {}) {
+  if (VRSTE.includes(podaci.vrsta_nekretnine)) return { vrijednost: podaci.vrsta_nekretnine, izvor: 'forma' };
+  const kod = izvuciVrstu(oglas);
+  if (typeof kod === 'string') return { vrijednost: kod, izvor: 'kod' };
+  if (kod === undefined && model && VRSTE.includes(model.vrijednost) && citatUOglasu(model.citat, oglas) && izvuciVrstu(model.citat) === model.vrijednost) {
+    return { vrijednost: model.vrijednost, izvor: 'model' };
+  }
+  return { vrijednost: NEPOZNATO, izvor: null };
+}
+
+export const jeBezProcjene = (vrsta) => VRSTE_BEZ_PROCJENE.includes(vrsta && vrsta.vrijednost);
+
+// Poruka korisniku kad vrijednost nije procijenjena. Kvota: analiza troši jednu jedinicu, osim kad korisnik nije mogao
+// biti upozoren prije slanja (vrstu je prepoznao tek model u pozivu 1): tada je naplaceno false.
+export function porukaBezProcjene(vrijednost, { naplaceno = true } = {}) {
+  return `PropIQ trenutno procjenjuje vrijednost samo stanova i apartmana. Za ${NAZIV_VRSTE[vrijednost]} prikazujemo rizike i pitanja, bez fer raspona. ` +
+    (naplaceno ? 'Ova analiza se broji kao jedna analiza iz tvog plana.' : 'Ova analiza se ne broji u tvoj plan.');
 }
 
 // ── provjera činjenica koje je izvukao model: vrijednost mora odgovarati citatu (citat je već normaliziran) ──
@@ -253,6 +342,10 @@ export function skupiCinjenice({ model = {}, oglas = '', podaci = {}, godina, po
 
   const more = slaze('pogled_na_more', odModela('pogled_na_more'), (o) => o.vrijednost === 'da' && PROVJERE.pogled_na_more(o.vrijednost, o.citat));
   c.pogled_na_more = more ? { vrijednost: 'da', izvor: 'model' } : { vrijednost: NEPOZNATO, izvor: null };
+
+  // vrsta nekretnine: forma > kod > model uz citat (model smije samo ako kod nije našao nijedan znak)
+  const vr = odModela('vrsta_nekretnine');
+  c.vrsta_nekretnine = odrediVrstu({ podaci, oglas, model: vr });
 
   // površina za pravilo veličine: forma, ili broj koji je model prepisao samo ako doista stoji u oglasu uz "m2"
   if (typeof podaci.povrsina_m2 === 'number' && podaci.povrsina_m2 > 0) c.povrsina_m2 = { vrijednost: podaci.povrsina_m2, izvor: 'forma' };
